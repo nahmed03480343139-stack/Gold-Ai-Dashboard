@@ -1,3 +1,4 @@
+
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -17,9 +18,12 @@ ACCOUNT_BALANCE = 100.0
 RISK_PERCENT = 1.0
 CONTRACT_SIZE = 100
 MIN_LOT = 0.01
+MAX_CANDLE_AGE_MINUTES = 45
 
+# MARKET DATA
 @st.cache_data(ttl=60)
 def get_market_data(interval, period):
+
     df = yf.download(
         "GC=F",
         period=period,
@@ -28,11 +32,16 @@ def get_market_data(interval, period):
         auto_adjust=False
     )
 
+    if df is None or df.empty:
+        raise ValueError("No market data received from Yahoo Finance.")
+
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
 
     return df.dropna()
 
+
+# INDICATORS
 def analyze_market(df):
 
     df = df.copy()
@@ -46,11 +55,16 @@ def analyze_market(df):
     df["MACD_SIGNAL"] = ta.trend.macd_signal(df["Close"])
 
     df["ATR"] = ta.volatility.average_true_range(
-        df["High"], df["Low"], df["Close"], 14
+        df["High"],
+        df["Low"],
+        df["Close"],
+        14
     )
 
     return df.dropna()
 
+
+# TREND
 def detect_trend(df):
 
     c = df.iloc[-2]
@@ -73,10 +87,11 @@ def detect_trend(df):
 
     return "SIDEWAYS / MIXED"
 
+
+# MARKET STRUCTURE
 def detect_structure(df):
 
     c = df.iloc[-2]
-
     previous = df.iloc[-22:-2]
 
     if c["Close"] > previous["High"].max():
@@ -87,6 +102,8 @@ def detect_structure(df):
 
     return "NO CLEAR BREAK"
 
+
+# LIQUIDITY
 def detect_liquidity(df):
 
     c = df.iloc[-2]
@@ -110,6 +127,8 @@ def detect_liquidity(df):
 
     return "NO RECENT SWEEP"
 
+
+# FAIR VALUE GAP
 def detect_fvg(df):
 
     c = df.iloc[-2]
@@ -123,6 +142,8 @@ def detect_fvg(df):
 
     return "NO RECENT FVG"
 
+
+# SIGNAL ENGINE
 def generate_signal(df15, df1h, trend15, trend1h, structure15):
 
     c = df15.iloc[-2]
@@ -147,11 +168,14 @@ def generate_signal(df15, df1h, trend15, trend1h, structure15):
 
     return "WAIT"
 
+
 # REFRESH
 if st.button("Refresh Market Data"):
     st.cache_data.clear()
     st.rerun()
 
+
+# MAIN SYSTEM
 try:
 
     raw15 = get_market_data("15m", "5d")
@@ -164,6 +188,26 @@ try:
     df15 = analyze_market(raw15)
     df1h = analyze_market(raw1h)
 
+    if len(df15) < 2 or len(df1h) < 2:
+        st.error("Insufficient indicator data.")
+        st.stop()
+
+    # DATA FRESHNESS PROTECTION
+    last_completed_time = pd.Timestamp(df15.index[-2])
+
+    if last_completed_time.tzinfo is None:
+        last_completed_time = last_completed_time.tz_localize("UTC")
+    else:
+        last_completed_time = last_completed_time.tz_convert("UTC")
+
+    now_utc = pd.Timestamp.now(tz="UTC")
+
+    candle_age = now_utc - last_completed_time
+    age_minutes = max(0, candle_age.total_seconds() / 60)
+
+    data_is_fresh = age_minutes <= MAX_CANDLE_AGE_MINUTES
+
+    # MARKET ANALYSIS
     trend15 = detect_trend(df15)
     trend1h = detect_trend(df1h)
 
@@ -174,29 +218,66 @@ try:
     fvg = detect_fvg(df15)
 
     signal = generate_signal(
-        df15, df1h, trend15, trend1h, structure15
+        df15,
+        df1h,
+        trend15,
+        trend1h,
+        structure15
     )
 
+    # BLOCK SIGNALS WHEN DATA IS STALE
+    if not data_is_fresh:
+        signal = "WAIT"
+
+    # PRICE AND RISK LEVELS
     c = df15.iloc[-2]
 
     entry = float(c["Close"])
     atr = float(c["ATR"])
 
     if signal == "BUY":
+
         sl = entry - (1.5 * atr)
         tp = entry + (3 * atr)
 
     elif signal == "SELL":
+
         sl = entry + (1.5 * atr)
         tp = entry - (3 * atr)
 
     else:
+
         sl = None
         tp = None
 
-    st.success("MARKET DATA CONNECTED")
-    st.caption("Data source: GC=F Gold Futures | Not broker XAUUSD")
+    # DATA STATUS
+    if data_is_fresh:
 
+        st.success("MARKET DATA FRESH")
+
+    else:
+
+        st.error("STALE DATA — TRADING SIGNALS BLOCKED")
+
+    st.caption(
+        "Data source: GC=F Gold Futures | Not broker XAUUSD"
+    )
+
+    st.metric(
+        "Last Completed 15M Candle Age",
+        f"{age_minutes:.1f} minutes"
+    )
+
+    st.caption(
+        "Last completed candle: "
+        + str(last_completed_time)
+    )
+
+    st.caption(
+        f"Freshness threshold: {MAX_CANDLE_AGE_MINUTES} minutes"
+    )
+
+    # MARKET INFORMATION
     st.subheader("Market Information")
 
     col1, col2, col3 = st.columns(3)
@@ -205,6 +286,7 @@ try:
     col2.metric("15M Trend", trend15)
     col3.metric("1H Trend", trend1h)
 
+    # STRUCTURE
     st.subheader("Market Structure")
 
     col4, col5 = st.columns(2)
@@ -212,6 +294,7 @@ try:
     col4.metric("15M Structure", structure15)
     col5.metric("1H Structure", structure1h)
 
+    # LIQUIDITY AND FVG
     st.subheader("Liquidity & FVG")
 
     col6, col7 = st.columns(2)
@@ -221,18 +304,27 @@ try:
 
     st.divider()
 
+    # TRADING SIGNAL
     st.subheader("AI Trading Signal")
 
-    if signal == "BUY":
+    if not data_is_fresh:
+
+        st.error("WAIT — STALE MARKET DATA")
+
+    elif signal == "BUY":
+
         st.success("BUY SIGNAL")
 
     elif signal == "SELL":
+
         st.error("SELL SIGNAL")
 
     else:
+
         st.warning("WAIT - NO COMPLETE SETUP")
 
-    if signal != "WAIT":
+    # TRADE DETAILS
+    if signal != "WAIT" and data_is_fresh:
 
         st.write("Entry:", round(entry, 2))
         st.write("Stop Loss:", round(sl, 2))
@@ -245,29 +337,41 @@ try:
 
         st.subheader("Risk Management")
 
-        st.metric("Account Balance", "$100")
-        st.metric("Maximum Risk", "$1")
+        st.metric("Account Balance", f"${ACCOUNT_BALANCE:.2f}")
+
+        st.metric(
+            "Maximum Risk",
+            f"${ACCOUNT_BALANCE * RISK_PERCENT / 100:.2f}"
+        )
+
         st.metric(
             "Minimum Lot Risk",
             f"${minimum_lot_risk:.2f}"
         )
 
         if minimum_lot_risk > ACCOUNT_BALANCE * RISK_PERCENT / 100:
+
             st.error("NO TRADE: Minimum lot exceeds risk budget")
+
         else:
-            st.info("Risk validation passed. Verify broker specifications.")
+
+            st.info(
+                "Risk validation passed. Verify broker specifications."
+            )
 
     else:
-        st.info("No complete setup. Wait for confirmation.")
 
+        if not data_is_fresh:
+            st.error(
+                "Trading blocked because market data is too old."
+            )
+        else:
+            st.info("No complete setup. Wait for confirmation.")
+
+    # DISCLAIMER
     st.caption(
         "Signals are experimental. GC=F is not Exness XAUUSD. "
         "No automatic trading or order execution."
-    )
-
-    st.caption(
-        "Last completed 15M candle: "
-        + str(df15.index[-2])
     )
 
 except Exception as e:
