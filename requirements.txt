@@ -1,7 +1,6 @@
-
 streamlit
+streamlit-autorefresh
+yfinance
 pandas
 numpy
-matplotlib
 ta
-yfinance
