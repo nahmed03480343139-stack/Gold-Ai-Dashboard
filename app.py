@@ -20,6 +20,38 @@ CONTRACT_SIZE = 100
 MIN_LOT = 0.01
 MAX_CANDLE_AGE_MINUTES = 45
 
+
+# MARKET SESSION STATUS (ESTIMATE)
+def get_market_session_status(age_minutes):
+
+    now = pd.Timestamp.now(tz="America/New_York")
+
+    weekday = now.weekday()
+    current_time = now.hour + now.minute / 60
+
+    # Saturday
+    if weekday == 5:
+        return "MARKET CLOSED (ESTIMATED)"
+
+    # Sunday before 6 PM New York
+    if weekday == 6 and current_time < 18:
+        return "MARKET CLOSED (ESTIMATED)"
+
+    # Friday after 5 PM New York
+    if weekday == 4 and current_time >= 17:
+        return "MARKET CLOSED (ESTIMATED)"
+
+    # Approximate weekday maintenance break
+    if weekday < 5 and 17 <= current_time < 18:
+        return "MARKET CLOSED (ESTIMATED)"
+
+    # Data freshness check
+    if age_minutes > MAX_CANDLE_AGE_MINUTES:
+        return "DATA DELAYED"
+
+    return "MARKET OPEN (ESTIMATED)"
+
+
 # MARKET DATA
 @st.cache_data(ttl=60)
 def get_market_data(interval, period):
@@ -207,6 +239,9 @@ try:
 
     data_is_fresh = age_minutes <= MAX_CANDLE_AGE_MINUTES
 
+    # MARKET SESSION STATUS
+    market_status = get_market_session_status(age_minutes)
+
     # MARKET ANALYSIS
     trend15 = detect_trend(df15)
     trend1h = detect_trend(df1h)
@@ -225,8 +260,8 @@ try:
         structure15
     )
 
-    # BLOCK SIGNALS WHEN DATA IS STALE
-    if not data_is_fresh:
+    # BLOCK SIGNALS WHEN DATA IS STALE OR MARKET ESTIMATED CLOSED
+    if not data_is_fresh or market_status != "MARKET OPEN (ESTIMATED)":
         signal = "WAIT"
 
     # PRICE AND RISK LEVELS
@@ -249,6 +284,28 @@ try:
 
         sl = None
         tp = None
+
+    # MARKET STATUS DISPLAY
+    st.subheader("Market Session Status")
+
+    st.metric("Market Status", market_status)
+
+    if market_status == "MARKET OPEN (ESTIMATED)":
+
+        st.success("Estimated open session. Check data freshness.")
+
+    elif market_status == "MARKET CLOSED (ESTIMATED)":
+
+        st.warning("Estimated market closure. Trading signals blocked.")
+
+    else:
+
+        st.error("Data delayed. Trading signals blocked.")
+
+    st.caption(
+        "Session status is an estimate based on New York time, "
+        "not an official exchange status."
+    )
 
     # DATA STATUS
     if data_is_fresh:
@@ -307,7 +364,11 @@ try:
     # TRADING SIGNAL
     st.subheader("AI Trading Signal")
 
-    if not data_is_fresh:
+    if market_status == "MARKET CLOSED (ESTIMATED)":
+
+        st.warning("WAIT — MARKET ESTIMATED CLOSED")
+
+    elif not data_is_fresh:
 
         st.error("WAIT — STALE MARKET DATA")
 
@@ -361,12 +422,7 @@ try:
 
     else:
 
-        if not data_is_fresh:
-            st.error(
-                "Trading blocked because market data is too old."
-            )
-        else:
-            st.info("No complete setup. Wait for confirmation.")
+        st.info("No trade details: signal is blocked or no setup exists.")
 
     # DISCLAIMER
     st.caption(
